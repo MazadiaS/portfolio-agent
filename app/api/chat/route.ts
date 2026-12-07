@@ -2,6 +2,7 @@ import OpenAI from "openai";
 import { readFileSync } from "fs";
 import path from "path";
 import type { StepId, StepStatus } from "@/lib/workflow";
+import { RATE_LIMIT, answerKey, countRequest, getAnswer, redis, saveAnswer } from "@/lib/kv";
 
 export const runtime = "nodejs";
 
@@ -84,23 +85,12 @@ async function saveContact(args: Record<string, string>): Promise<{ result: stri
       };
 }
 
-// Basic per-instance rate limit (good enough for a portfolio; use Upstash for strict limits).
-const LIMIT = 30;
-const hits = new Map<string, number[]>();
-function hit(ip: string) {
-  const now = Date.now();
-  const recent = (hits.get(ip) || []).filter((t) => now - t < 10 * 60_000);
-  recent.push(now);
-  hits.set(ip, recent);
-  return recent.length;
-}
-
 type Msg = { role: "user" | "assistant"; content: string };
 
 // Wire format: one JSON object per line (NDJSON).
 //   {type:"step", id, status, t, detail}  live workflow trace; t = ms since the request reached the server
 //   {type:"text", delta}                  answer tokens
-//   {type:"done", t, usage, model}        totals for the summary line
+//   {type:"done", t, usage, model, source} totals for the summary line; source = "cache" | "model"
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 const secs = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
@@ -109,14 +99,18 @@ export async function POST(req: Request) {
   const t0 = Date.now();
   const at = () => Date.now() - t0;
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0] || "local";
-  const used = hit(ip);
-  if (used > LIMIT) return new Response("Too many messages, please try again later.", { status: 429 });
+  const { count: used, store } = await countRequest(ip);
+  if (used > RATE_LIMIT) return new Response("Too many messages, please try again later.", { status: 429 });
 
   const { messages } = (await req.json()) as { messages: Msg[] };
   const history = (messages || [])
     .filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
     .slice(-12)
     .map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
+
+  // Only a conversation's first question is cacheable: later answers depend on the history.
+  const firstTurn = history.length === 1 && history[0].role === "user";
+  const cacheKey = firstTurn ? answerKey(history[0].content, `${MODEL}\n${SYSTEM_PROMPT}`) : null;
 
   const convo: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
     { role: "system", content: SYSTEM_PROMPT },
@@ -134,10 +128,42 @@ export async function POST(req: Request) {
       let current: StepId = "receive";
       let toolUsed = false;
       let answerStarted = false;
+      let fullText = "";
+      let lastFinish: string | null = null;
+      let lookupMs = 0;
 
       try {
         step("receive", "done", `POST /api/chat · Vercel function${process.env.VERCEL_REGION ? ` (${process.env.VERCEL_REGION})` : ""}`);
-        step("guard", "done", `${used}/${LIMIT} messages in 10 min · ${history.length} turn${history.length === 1 ? "" : "s"} of history kept`);
+        step(
+          "guard",
+          "done",
+          `${used}/${RATE_LIMIT} messages in 10 min (${store === "redis" ? "Upstash Redis" : "in-memory"}) · ${history.length} turn${history.length === 1 ? "" : "s"} of history kept`,
+        );
+
+        if (!redis) step("cache", "skipped", "Redis not configured");
+        else if (!cacheKey)
+          step("cache", "skipped", firstTurn ? "Not cached: message contains contact details" : "Follow-up questions are answered fresh");
+        else {
+          current = "cache";
+          step("cache", "active", "Looking up this question in Upstash Redis…");
+          const lookupStart = Date.now();
+          const cached = await getAnswer(cacheKey);
+          lookupMs = Date.now() - lookupStart;
+          if (cached) {
+            step("cache", "done", `Hit · served from Upstash Redis in ${lookupMs} ms`);
+            step("context", "skipped", "Not needed: the answer came from cache");
+            step("think", "skipped", "No model call · 0 tokens");
+            step("tool", "skipped", "Not needed for this message");
+            current = "answer";
+            step("answer", "active", "Sending the cached answer");
+            send({ type: "text", delta: cached.text });
+            step("answer", "done", `Cached answer · finished at ${secs(at())}`);
+            send({ type: "done", t: at(), usage, model: cached.model, source: "cache" });
+            return;
+          }
+          step("cache", "done", `Miss (${lookupMs} ms lookup) · asking the model`);
+        }
+
         step("context", "done", `Rules + profile.md (${fmt(KNOWLEDGE.length)} chars) → system prompt`);
 
         for (let pass = 1; pass <= 3; pass++) {
@@ -192,6 +218,7 @@ export async function POST(req: Request) {
                 step("answer", "active", `First words after ${secs(at())}`);
               }
               text += delta.content;
+              fullText += delta.content;
               send({ type: "text", delta: delta.content });
             }
             for (const tc of delta?.tool_calls || []) {
@@ -208,6 +235,7 @@ export async function POST(req: Request) {
           // Token counts only arrive with the final chunk: refine the detail, keep the original timestamp.
           step("think", "done", `${prefix}${secs(thinkMs)} until it started writing · ${fmt(passReasoning)} reasoning tokens`, thinkEndT);
 
+          lastFinish = finish;
           if (finish !== "tool_calls" || calls.length === 0) break;
 
           convo.push({
@@ -244,7 +272,15 @@ export async function POST(req: Request) {
         step("answer", answerStarted ? "done" : "error", answerStarted
           ? `${fmt(answerTokens)} tokens streamed · finished at ${secs(at())}`
           : "The model returned no text");
-        send({ type: "done", t: at(), usage, model: MODEL });
+
+        // Save complete, tool-free answers to the conversation's first question for the next visitor who asks it.
+        if (cacheKey && redis && answerStarted && !toolUsed && lastFinish === "stop") {
+          const saved = await saveAnswer(cacheKey, { text: fullText, model: MODEL, savedAt: Date.now() });
+          step("cache", "done", saved
+            ? `Miss (${lookupMs} ms lookup) · answer saved for 7 days`
+            : `Miss (${lookupMs} ms lookup) · could not save the answer`);
+        }
+        send({ type: "done", t: at(), usage, model: MODEL, source: "model" });
       } catch (err) {
         console.error(err);
         step(current, "error", "Request to the model failed");

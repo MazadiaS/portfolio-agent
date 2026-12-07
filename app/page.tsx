@@ -92,7 +92,7 @@ export default function Home() {
             setClockOffset(performance.now() - ev.t);
           }
           setTrace((t) => applyStep(t, ev));
-        } else if (ev.type === "done") setSummary({ t: ev.t, usage: ev.usage, model: ev.model });
+        } else if (ev.type === "done") setSummary({ t: ev.t, usage: ev.usage, model: ev.model, source: ev.source });
       };
       for (;;) {
         const { done, value } = await reader.read();

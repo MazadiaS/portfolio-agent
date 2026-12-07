@@ -1,14 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Activity, BookOpen, Inbox, MessageSquareText, ShieldCheck, Sparkles, Wrench, type LucideIcon } from "lucide-react";
+import { Activity, BookOpen, Database, Inbox, MessageSquareText, ShieldCheck, Sparkles, Wrench, type LucideIcon } from "lucide-react";
 import { STEPS, type StepId, type Trace, type Usage } from "@/lib/workflow";
 
-export type Summary = { t: number; usage: Usage; model: string };
+export type Summary = { t: number; usage: Usage; model: string; source?: "cache" | "model" };
 
 const ICONS: Record<StepId, LucideIcon> = {
   receive: Inbox,
   guard: ShieldCheck,
+  cache: Database,
   context: BookOpen,
   think: Sparkles,
   tool: Wrench,
@@ -118,6 +119,7 @@ export default function TracePanel({
           <span className="stat-label">Tokens in</span>
           <span className="stat-value">
             {summary ? fmtN(summary.usage.prompt) : "—"}
+            {summary?.source === "cache" && <small> · cache hit</small>}
             {summary && summary.usage.prompt > 0 && (
               <small> · {Math.round((summary.usage.cached / summary.usage.prompt) * 100)}% cached</small>
             )}
@@ -133,8 +135,8 @@ export default function TracePanel({
       </div>
 
       <footer className="trace-foot">
-        <span>{summary?.model ?? "deepseek-flash"}</span>
-        <span>Next.js · Vercel · DeepSeek</span>
+        <span>{summary ? `${summary.model}${summary.source === "cache" ? " · from cache" : ""}` : "deepseek-flash"}</span>
+        <span>Next.js · Vercel · DeepSeek · Upstash</span>
       </footer>
     </section>
   );

@@ -1,6 +1,6 @@
 // Shared between the API route (which emits trace events) and the page (which renders them).
 
-export type StepId = "receive" | "guard" | "context" | "think" | "tool" | "answer";
+export type StepId = "receive" | "guard" | "cache" | "context" | "think" | "tool" | "answer";
 export type StepStatus = "idle" | "active" | "done" | "skipped" | "error";
 
 /** A stretch of server time (ms since the request arrived) during which a step was running. */
@@ -13,11 +13,12 @@ export type Usage = { prompt: number; cached: number; completion: number; reason
 export type TraceEvent =
   | { type: "step"; id: StepId; status: Exclude<StepStatus, "idle">; t: number; detail?: string }
   | { type: "text"; delta: string }
-  | { type: "done"; t: number; usage: Usage; model: string };
+  | { type: "done"; t: number; usage: Usage; model: string; source?: "cache" | "model" };
 
 export const STEPS: { id: StepId; title: string; blurb: string }[] = [
   { id: "receive", title: "Request", blurb: "Your message hits a Vercel serverless function." },
   { id: "guard", title: "Guardrails", blurb: "Per-visitor rate limit; history trimmed to recent turns." },
+  { id: "cache", title: "Answer cache", blurb: "A question asked before is answered from Upstash Redis." },
   { id: "context", title: "Context", blurb: "Rules + a curated profile become the system prompt." },
   { id: "think", title: "DeepSeek", blurb: "deepseek-flash reads the prompt and reasons before writing." },
   { id: "tool", title: "Tool · save_contact", blurb: "Runs only if you ask to connect." },
