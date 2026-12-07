@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import { readFileSync } from "fs";
 import path from "path";
+import type { StepId, StepStatus } from "@/lib/workflow";
 
 export const runtime = "nodejs";
 
@@ -55,10 +56,16 @@ const tools: OpenAI.Chat.Completions.ChatCompletionTool[] = [
   },
 ];
 
-async function saveContact(args: Record<string, string>): Promise<string> {
+// `result` goes back to the model; `trace` is the short line shown in the live workflow panel.
+async function saveContact(args: Record<string, string>): Promise<{ result: string; trace: string; ok: boolean }> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const chatId = process.env.TELEGRAM_CHAT_ID;
-  if (!token || !chatId) return "Contact capture is not configured; ask the visitor to email saidevv.ai@gmail.com.";
+  if (!token || !chatId)
+    return {
+      ok: false,
+      result: "Contact capture is not configured; ask the visitor to email saidevv.ai@gmail.com.",
+      trace: "Telegram not set up → visitor pointed to email",
+    };
   const text =
     `New lead from portfolio agent\n` +
     `Name: ${args.name}\nContact: ${args.contact}\n` +
@@ -68,24 +75,42 @@ async function saveContact(args: Record<string, string>): Promise<string> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ chat_id: chatId, text }),
   });
-  return res.ok ? "Saved. Saidazam has been notified." : "Failed to save; ask the visitor to email saidevv.ai@gmail.com.";
+  return res.ok
+    ? { ok: true, result: "Saved. Saidazam has been notified.", trace: "Lead delivered to Saidazam on Telegram" }
+    : {
+        ok: false,
+        result: "Failed to save; ask the visitor to email saidevv.ai@gmail.com.",
+        trace: `Telegram returned ${res.status} → visitor pointed to email`,
+      };
 }
 
 // Basic per-instance rate limit (good enough for a portfolio; use Upstash for strict limits).
+const LIMIT = 30;
 const hits = new Map<string, number[]>();
-function limited(ip: string) {
+function hit(ip: string) {
   const now = Date.now();
   const recent = (hits.get(ip) || []).filter((t) => now - t < 10 * 60_000);
   recent.push(now);
   hits.set(ip, recent);
-  return recent.length > 30;
+  return recent.length;
 }
 
 type Msg = { role: "user" | "assistant"; content: string };
 
+// Wire format: one JSON object per line (NDJSON).
+//   {type:"step", id, status, t, detail}  live workflow trace; t = ms since the request reached the server
+//   {type:"text", delta}                  answer tokens
+//   {type:"done", t, usage, model}        totals for the summary line
+
+const fmt = (n: number) => n.toLocaleString("en-US");
+const secs = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
+
 export async function POST(req: Request) {
+  const t0 = Date.now();
+  const at = () => Date.now() - t0;
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0] || "local";
-  if (limited(ip)) return new Response("Too many messages, please try again later.", { status: 429 });
+  const used = hit(ip);
+  if (used > LIMIT) return new Response("Too many messages, please try again later.", { status: 429 });
 
   const { messages } = (await req.json()) as { messages: Msg[] };
   const history = (messages || [])
@@ -101,13 +126,31 @@ export async function POST(req: Request) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
+      const send = (obj: Record<string, unknown>) => controller.enqueue(encoder.encode(JSON.stringify(obj) + "\n"));
+      const step = (id: StepId, status: Exclude<StepStatus, "idle">, detail?: string, t = at()) =>
+        send({ type: "step", id, status, t, detail });
+
+      const usage = { prompt: 0, cached: 0, completion: 0, reasoning: 0 };
+      let current: StepId = "receive";
+      let toolUsed = false;
+      let answerStarted = false;
+
       try {
-        for (let step = 0; step < 3; step++) {
+        step("receive", "done", `POST /api/chat · Vercel function${process.env.VERCEL_REGION ? ` (${process.env.VERCEL_REGION})` : ""}`);
+        step("guard", "done", `${used}/${LIMIT} messages in 10 min · ${history.length} turn${history.length === 1 ? "" : "s"} of history kept`);
+        step("context", "done", `Rules + profile.md (${fmt(KNOWLEDGE.length)} chars) → system prompt`);
+
+        for (let pass = 1; pass <= 3; pass++) {
+          const passStart = Date.now();
+          current = "think";
+          step("think", "active", pass === 1 ? `Calling ${MODEL}…` : `Pass ${pass}: model reads the tool result…`);
+
           const completion = await getClient().chat.completions.create({
             model: MODEL,
             messages: convo,
             tools,
             stream: true,
+            stream_options: { include_usage: true },
             temperature: 0.4,
             max_tokens: 700,
           });
@@ -115,16 +158,44 @@ export async function POST(req: Request) {
           let text = "";
           const calls: { id: string; name: string; args: string }[] = [];
           let finish: string | null = null;
+          let thinkEnded = false;
+          let thinkMs = 0;
+          let thinkEndT = 0;
+          let passReasoning = 0;
+          const prefix = pass > 1 ? `Pass ${pass} · ` : "";
+          // Fires when the first answer token or tool-call token arrives, i.e. the model stopped thinking.
+          const endThink = () => {
+            if (thinkEnded) return;
+            thinkEnded = true;
+            thinkMs = Date.now() - passStart;
+            thinkEndT = at();
+            step("think", "done", `${prefix}${secs(thinkMs)} until it started writing`, thinkEndT);
+          };
 
           for await (const chunk of completion) {
+            if (chunk.usage) {
+              const u = chunk.usage as typeof chunk.usage & { prompt_cache_hit_tokens?: number };
+              passReasoning = u.completion_tokens_details?.reasoning_tokens ?? 0;
+              usage.prompt += u.prompt_tokens;
+              usage.cached += u.prompt_tokens_details?.cached_tokens || u.prompt_cache_hit_tokens || 0;
+              usage.completion += u.completion_tokens;
+              usage.reasoning += passReasoning;
+            }
             const choice = chunk.choices[0];
             if (!choice) continue;
             const delta = choice.delta;
             if (delta?.content) {
+              endThink();
+              if (!answerStarted) {
+                answerStarted = true;
+                current = "answer";
+                step("answer", "active", `First words after ${secs(at())}`);
+              }
               text += delta.content;
-              controller.enqueue(encoder.encode(delta.content));
+              send({ type: "text", delta: delta.content });
             }
             for (const tc of delta?.tool_calls || []) {
+              endThink();
               const i = tc.index ?? 0;
               calls[i] ||= { id: "", name: "", args: "" };
               if (tc.id) calls[i].id = tc.id;
@@ -133,6 +204,9 @@ export async function POST(req: Request) {
             }
             if (choice.finish_reason) finish = choice.finish_reason;
           }
+          endThink();
+          // Token counts only arrive with the final chunk: refine the detail, keep the original timestamp.
+          step("think", "done", `${prefix}${secs(thinkMs)} until it started writing · ${fmt(passReasoning)} reasoning tokens`, thinkEndT);
 
           if (finish !== "tool_calls" || calls.length === 0) break;
 
@@ -146,25 +220,42 @@ export async function POST(req: Request) {
             })),
           });
           for (const c of calls) {
+            toolUsed = true;
+            current = "tool";
+            step("tool", "active", `Model called ${c.name || "a tool"}()`);
             let result = "Unknown tool.";
+            let trace = `Unknown tool "${c.name}" ignored`;
+            let ok = false;
             if (c.name === "save_contact") {
               try {
-                result = await saveContact(JSON.parse(c.args || "{}"));
+                ({ result, trace, ok } = await saveContact(JSON.parse(c.args || "{}")));
               } catch {
                 result = "Invalid contact details.";
+                trace = "Invalid arguments from the model";
               }
             }
+            step("tool", ok ? "done" : "error", trace);
             convo.push({ role: "tool", tool_call_id: c.id, content: result });
           }
         }
+
+        if (!toolUsed) step("tool", "skipped", "Not needed for this message");
+        const answerTokens = usage.completion - usage.reasoning;
+        step("answer", answerStarted ? "done" : "error", answerStarted
+          ? `${fmt(answerTokens)} tokens streamed · finished at ${secs(at())}`
+          : "The model returned no text");
+        send({ type: "done", t: at(), usage, model: MODEL });
       } catch (err) {
         console.error(err);
-        controller.enqueue(encoder.encode("\n\nSorry, something went wrong. You can reach Saidazam at saidevv.ai@gmail.com."));
+        step(current, "error", "Request to the model failed");
+        send({ type: "text", delta: "\n\nSorry, something went wrong. You can reach Saidazam at saidevv.ai@gmail.com." });
       } finally {
         controller.close();
       }
     },
   });
 
-  return new Response(stream, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" } });
+  return new Response(stream, {
+    headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-cache, no-transform" },
+  });
 }
