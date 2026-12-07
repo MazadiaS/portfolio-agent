@@ -99,7 +99,9 @@ export async function POST(req: Request) {
   const t0 = Date.now();
   const at = () => Date.now() - t0;
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0] || "local";
+  const tReceived = at();
   const { count: used, store } = await countRequest(ip);
+  const tGuarded = at();
   if (used > RATE_LIMIT) return new Response("Too many messages, please try again later.", { status: 429 });
 
   const { messages } = (await req.json()) as { messages: Msg[] };
@@ -133,11 +135,12 @@ export async function POST(req: Request) {
       let lookupMs = 0;
 
       try {
-        step("receive", "done", `POST /api/chat · Vercel function${process.env.VERCEL_REGION ? ` (${process.env.VERCEL_REGION})` : ""}`);
+        step("receive", "done", `POST /api/chat · Vercel function${process.env.VERCEL_REGION ? ` (${process.env.VERCEL_REGION})` : ""}`, tReceived);
         step(
           "guard",
           "done",
           `${used}/${RATE_LIMIT} messages in 10 min (${store === "redis" ? "Upstash Redis" : "in-memory"}) · ${history.length} turn${history.length === 1 ? "" : "s"} of history kept`,
+          tGuarded,
         );
 
         if (!redis) step("cache", "skipped", "Redis not configured");

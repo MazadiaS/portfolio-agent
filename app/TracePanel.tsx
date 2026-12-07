@@ -135,7 +135,7 @@ export default function TracePanel({
       </div>
 
       <footer className="trace-foot">
-        <span>{summary ? `${summary.model}${summary.source === "cache" ? " · from cache" : ""}` : "deepseek-flash"}</span>
+        <span>{summary?.source === "cache" ? "served from cache" : (summary?.model ?? "deepseek-flash")}</span>
         <span>Next.js · Vercel · DeepSeek · Upstash</span>
       </footer>
     </section>
