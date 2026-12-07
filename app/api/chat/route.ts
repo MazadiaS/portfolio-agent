@@ -4,10 +4,14 @@ import path from "path";
 
 export const runtime = "nodejs";
 
-const client = new OpenAI({
-  apiKey: process.env.DEEPSEEK_API_KEY,
-  baseURL: "https://api.deepseek.com",
-});
+// Created on first request, not at import: `next build` imports this module without env vars.
+let _client: OpenAI | null = null;
+function getClient() {
+  return (_client ??= new OpenAI({
+    apiKey: process.env.DEEPSEEK_API_KEY,
+    baseURL: "https://api.deepseek.com",
+  }));
+}
 const MODEL = process.env.DEEPSEEK_MODEL || "deepseek-flash";
 
 // Knowledge base: read once per cold start, HTML comments (TODO notes) stripped.
@@ -99,7 +103,7 @@ export async function POST(req: Request) {
     async start(controller) {
       try {
         for (let step = 0; step < 3; step++) {
-          const completion = await client.chat.completions.create({
+          const completion = await getClient().chat.completions.create({
             model: MODEL,
             messages: convo,
             tools,
