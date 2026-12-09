@@ -42,6 +42,14 @@
 ### CodeSphere — Founder  <!-- TODO: one line on what CodeSphere is -->
 
 ## Projects
+- **ARP — multi-location visibility platform** (his own SaaS, founded and built solo, Dec 2026, in active development). <!-- product name not final -->
+  - Problem: chains in Uzbekistan and the CIS with 10–500 branches have each branch listed on Google Maps, Yandex Maps and 2GIS, with reviews in Uzbek, Russian and English, and customers now also ask AI assistants where to go. No one tool shows all of that per branch.
+  - What it does: one dashboard for every branch's listings and reviews across Google, Yandex and 2GIS, a map rank grid (where a branch ranks for a search across its neighbourhood), and GEO, meaning visibility in AI answers (whether assistants like Gemini and ChatGPT name the brand), not geography.
+  - How it's built: five repositories (backend, data/ML, frontend, devops, QA) that share one versioned OpenAPI contract, with 200+ automated tests. Python, FastAPI, SQLAlchemy/Alembic and PostgreSQL; a scheduled worker for syncs; Next.js + TypeScript + Tailwind + MapLibre; Docker Compose. Multi-tenant (every row and query scoped by tenant), roles (owner, manager, viewer), and per-client monthly caps on paid API spend. Built end to end with agentic coding (Claude Code).
+  - Data and ML parts: one connector per platform that reports its health after every sync; a branch matcher (Cyrillic/Latin transliteration plus distance) that links a chain's own branch list to the right listing on each platform; review language detection for Uzbek (Latin), Russian and English; AI reply drafts for reviews; a GEO runner that asks AI engines realistic local questions and detects which brands they name and in what position.
+  - Results on a 94-branch Tashkent fast-food chain, using public data only: Google Maps listings matched for 83 of 91 branches tested, 20 of 20 correct on a manual spot check; Yandex Maps 90 of 91; 2GIS 59 of 60 inside Tashkent city; Yandex reviews reachable for about 98% of the chain. GEO: 30 local prompts × 3 runs on Gemini with web search, 90 answers; the brand was named in 98% of them at median position 2; the whole run took about 5 minutes and cost $1.42 in API fees. The brand-mention detector agreed with his hand labels on all 99 answers checked, though that set had only one negative, so it needs a retest on a less-known brand.
+  - Product features: a 0–100 visibility score with visible weights, Telegram alerts (bad reviews, listing changes, drops in AI mentions), a one-page monthly PDF report in English, Russian or Uzbek, the full interface in the same three languages with light and dark themes, and an owner console to onboard new client chains.
+  - Status: live demo on public data; looking for the first pilot chain. The code is private; a demo is available on request.
 - **CallPilot** — AI voice + chat customer-service agent (see above).
 - **Jarvis** — AI agent for a US freight brokerage that negotiates and sells truck loads to carriers over Telegram, built on an LLM with tool use; designed to respond faster than a human dispatcher.
 - **Load broadcast bot** — Telegram bot that distributes freight loads to hundreds of carrier groups.
@@ -53,7 +61,8 @@
 - LLMs & agents: prompt engineering, tool/function calling, RAG, voice agents, LLM evaluation, Langfuse, MCP
 - Languages & data: Python, SQL, PySpark, Databricks / Delta Lake (prior use)
 - Automation: n8n, Telegram bots, Claude Code / agentic coding
-- Web: Next.js / React, TypeScript, REST APIs, Vercel <!-- TODO: add your backend stack, e.g. FastAPI -->
+- Web: Next.js / React, TypeScript, REST APIs, Vercel
+- Backend: FastAPI, SQLAlchemy / Alembic, PostgreSQL, Docker Compose, multi-tenant SaaS design
 - Infra: Linux self-hosting; currently preparing for AWS Solutions Architect – Associate
 - Teaching: curriculum design, workshops, bilingual (Uzbek/English) materials
 

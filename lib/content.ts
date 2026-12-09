@@ -19,7 +19,7 @@ export const PROFILE = {
     { label: "Languages", value: "Uzbek · English · Russian" },
     { label: "Work style", value: "Remote or hybrid" },
   ],
-  skills: ["Python", "TypeScript", "Next.js", "Tool calling", "RAG", "LLM evaluation", "Langfuse", "MCP", "n8n", "SQL", "PySpark"],
+  skills: ["Python", "TypeScript", "Next.js", "FastAPI", "PostgreSQL", "Tool calling", "RAG", "LLM evaluation", "Langfuse", "MCP", "n8n", "SQL", "PySpark"],
 };
 
 export const SUGGESTIONS = [
@@ -30,6 +30,14 @@ export const SUGGESTIONS = [
 ] as const;
 
 export const PROJECTS = [
+  {
+    name: "ARP",
+    kind: "Founder · SaaS",
+    blurb:
+      "Solo-built platform that tracks a chain's branches across Google Maps, Yandex Maps, 2GIS and AI-assistant answers. On a 94-branch chain's public data it matched 83/91 branches on Google and 90/91 on Yandex.",
+    tags: ["SaaS", "Data pipelines", "LLM evaluation"],
+    ask: "Tell me about ARP, the visibility platform",
+  },
   {
     name: "CallPilot",
     kind: "Voice + chat agent",
