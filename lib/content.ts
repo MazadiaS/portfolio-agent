@@ -31,12 +31,12 @@ export const SUGGESTIONS = [
 
 export const PROJECTS = [
   {
-    name: "ARP",
+    name: "Ayon",
     kind: "Founder · SaaS",
     blurb:
-      "Solo-built platform that tracks a chain's branches across Google Maps, Yandex Maps, 2GIS and AI-assistant answers. On a 94-branch chain's public data it matched 83/91 branches on Google and 90/91 on Yandex.",
+      "His own SaaS: one screen for every branch of a chain on Google Maps, Yandex Maps, 2GIS and in AI-assistant answers. Live on a 94-branch chain's public data: 90/91 branches matched on Yandex, 83/91 on Google.",
     tags: ["SaaS", "Data pipelines", "LLM evaluation"],
-    ask: "Tell me about ARP, the visibility platform",
+    ask: "Tell me about Ayon, the visibility platform",
   },
   {
     name: "CallPilot",
